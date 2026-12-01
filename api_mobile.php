@@ -64,12 +64,14 @@ function base64url_decode(string $data): string|false {
 }
 
 function get_mobile_secret(): string {
-    global $host, $password, $database;
     $envSecret = getenv('APP_SECRET');
     if (is_string($envSecret) && $envSecret !== '') {
         return $envSecret;
     }
-    return hash('sha256', ($host ?? '') . '|' . ($database ?? '') . '|' . ($password ?? '') . '|situmbuh-mobile-api-v1');
+    $dbHost = (string)(getenv('DB_HOST') ?: 'localhost');
+    $dbName = (string)(getenv('DB_NAME') ?: (getenv('DB_DATABASE') ?: 'db_stunting'));
+    $dbPass = (string)(getenv('DB_PASS') !== false ? getenv('DB_PASS') : (getenv('DB_PASSWORD') ?: ''));
+    return hash('sha256', $dbHost . '|' . $dbName . '|' . $dbPass . '|situmbuh-mobile-api-v1');
 }
 
 function create_mobile_token(array $user): string {
@@ -382,38 +384,38 @@ switch ($action) {
         }
 
         $input = read_json_input();
-        $username = trim((string)($input['username'] ?? ''));
-        $password = (string)($input['password'] ?? '');
+        $loginUsername = trim((string)($input['username'] ?? ''));
+        $loginPassword = (string)($input['password'] ?? '');
 
-        if ($username === '' || $password === '') {
+        if ($loginUsername === '' || $loginPassword === '') {
             json_response(['ok' => false, 'message' => 'Username dan password wajib diisi.'], 400);
         }
 
         $stmt = $conn->prepare("SELECT id, nama, username, password, role FROM users WHERE username = ? LIMIT 1");
-        $stmt->bind_param("s", $username);
+        $stmt->bind_param("s", $loginUsername);
         $stmt->execute();
-        $user = $stmt->get_result()->fetch_assoc();
+        $loginUser = $stmt->get_result()->fetch_assoc();
 
-        if (!$user) {
+        if (!$loginUser) {
             json_response(['ok' => false, 'message' => 'Akun petugas tidak ditemukan.'], 401);
         }
-        if ($user['role'] === 'orang_tua') {
+        if ($loginUser['role'] === 'orang_tua') {
             json_response(['ok' => false, 'message' => 'Orang tua tidak perlu login. Gunakan menu Cek Anak di halaman utama.'], 403);
         }
-        if (!password_verify($password, $user['password'])) {
+        if (!password_verify($loginPassword, $loginUser['password'])) {
             json_response(['ok' => false, 'message' => 'Password yang Anda masukkan salah.'], 401);
         }
 
-        $token = create_mobile_token($user);
+        $token = create_mobile_token($loginUser);
         json_response([
             'ok' => true,
             'message' => 'Login petugas berhasil.',
             'token' => $token,
             'user' => [
-                'id' => (int)$user['id'],
-                'nama' => $user['nama'],
-                'username' => $user['username'],
-                'role' => $user['role'],
+                'id' => (int)$loginUser['id'],
+                'nama' => $loginUser['nama'],
+                'username' => $loginUser['username'],
+                'role' => $loginUser['role'],
             ],
         ]);
         break;
