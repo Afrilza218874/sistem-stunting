@@ -604,7 +604,7 @@ switch ($action) {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         );
         $stmtIns->bind_param(
-            "isddsidssdsi",
+            "isddsidsdssi",
             $anakId,
             $tanggalPeriksa,
             $beratKg,
