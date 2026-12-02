@@ -74,16 +74,20 @@ function get_mobile_secret(): string {
     return hash('sha256', $dbHost . '|' . $dbName . '|' . $dbPass . '|situmbuh-mobile-api-v1');
 }
 
-function create_mobile_token(array $user): string {
+function create_mobile_token(array $user): array {
+    $exp = time() + (60 * 86400); // Berlaku 60 hari (2 bulan)
     $payload = [
         'uid' => (int)$user['id'],
         'username' => (string)$user['username'],
         'role' => (string)$user['role'],
-        'exp' => time() + (7 * 86400),
+        'exp' => $exp,
     ];
     $encoded = base64url_encode(json_encode($payload));
     $sig = hash_hmac('sha256', $encoded, get_mobile_secret());
-    return $encoded . '.' . $sig;
+    return [
+        'token' => $encoded . '.' . $sig,
+        'expires_at' => $exp,
+    ];
 }
 
 function extract_bearer_token(): ?string {
@@ -309,6 +313,8 @@ switch ($action) {
 
     case 'cari_anak':
         $q = trim((string)($_GET['q'] ?? ($_GET['cari'] ?? '')));
+        $jk = trim((string)($_GET['jk'] ?? ''));
+        $usia = trim((string)($_GET['usia'] ?? ''));
 
         $baseSql = "
             SELECT a.id, a.nama, a.nik, a.tanggal_lahir, a.jenis_kelamin, a.nama_ibu, a.nama_ayah, a.alamat,
@@ -325,21 +331,63 @@ switch ($action) {
             ) p ON a.id = p.anak_id
         ";
 
+        $conds = [];
+        $params = [];
+        $types = '';
+
         if ($q !== '') {
-            $sql = $baseSql . "
-                WHERE LOWER(a.nama) LIKE LOWER(?) OR a.nik = ? OR LOWER(a.nama_ibu) LIKE LOWER(?)
-                ORDER BY (CASE WHEN LOWER(a.nama) = LOWER(?) THEN 1 ELSE 2 END), a.nama ASC
-                LIMIT 20
-            ";
-            $stmt = $conn->prepare($sql);
+            $conds[] = "(LOWER(a.nama) LIKE LOWER(?) OR a.nik = ? OR LOWER(a.nama_ibu) LIKE LOWER(?))";
             $likeQ = "%{$q}%";
-            $stmt->bind_param("ssss", $likeQ, $q, $likeQ, $q);
-            $stmt->execute();
-            $res = $stmt->get_result();
-        } else {
-            $sql = $baseSql . " ORDER BY a.created_at DESC, a.nama ASC LIMIT 15";
-            $res = $conn->query($sql);
+            $params[] = $likeQ;
+            $params[] = $q;
+            $params[] = $likeQ;
+            $types .= 'sss';
         }
+
+        if ($jk === 'L' || $jk === 'P') {
+            $conds[] = "a.jenis_kelamin = ?";
+            $params[] = $jk;
+            $types .= 's';
+        }
+
+        if ($usia === '0-11') {
+            $conds[] = "TIMESTAMPDIFF(MONTH, a.tanggal_lahir, ?) BETWEEN 0 AND 11";
+            $params[] = $today;
+            $types .= 's';
+        } elseif ($usia === '12-23') {
+            $conds[] = "TIMESTAMPDIFF(MONTH, a.tanggal_lahir, ?) BETWEEN 12 AND 23";
+            $params[] = $today;
+            $types .= 's';
+        } elseif ($usia === '24-60') {
+            $conds[] = "TIMESTAMPDIFF(MONTH, a.tanggal_lahir, ?) BETWEEN 24 AND 60";
+            $params[] = $today;
+            $types .= 's';
+        } elseif ($usia === '60+') {
+            $conds[] = "TIMESTAMPDIFF(MONTH, a.tanggal_lahir, ?) > 60";
+            $params[] = $today;
+            $types .= 's';
+        }
+
+        $sql = $baseSql;
+        if (!empty($conds)) {
+            $sql .= " WHERE " . implode(" AND ", $conds);
+        }
+
+        if ($q !== '') {
+            $sql .= " ORDER BY (CASE WHEN LOWER(a.nama) = LOWER(?) THEN 1 ELSE 2 END), a.nama ASC LIMIT 50";
+            $params[] = $q;
+            $types .= 's';
+        } else {
+            $limit = (!empty($conds)) ? 50 : 20;
+            $sql .= " ORDER BY a.created_at DESC, a.nama ASC LIMIT {$limit}";
+        }
+
+        $stmt = $conn->prepare($sql);
+        if (!empty($params)) {
+            $stmt->bind_param($types, ...$params);
+        }
+        $stmt->execute();
+        $res = $stmt->get_result();
 
         $items = [];
         while ($row = $res->fetch_assoc()) {
@@ -506,11 +554,12 @@ switch ($action) {
             json_response(['ok' => false, 'message' => 'Password yang Anda masukkan salah.'], 401);
         }
 
-        $token = create_mobile_token($loginUser);
+        $tokenInfo = create_mobile_token($loginUser);
         json_response([
             'ok' => true,
             'message' => 'Login petugas berhasil.',
-            'token' => $token,
+            'token' => $tokenInfo['token'],
+            'expires_at' => $tokenInfo['expires_at'],
             'user' => [
                 'id' => (int)$loginUser['id'],
                 'nama' => $loginUser['nama'],
